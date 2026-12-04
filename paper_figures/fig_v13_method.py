@@ -3,18 +3,25 @@ Standing frame cards (schematic face, not a video frame) -> standing measurement
 -> one token cube per frame, in one row with the word-token cubes -> stacked BERT encoder -> prediction, compared on one axis with the
 gold labels and with text-only BERT (mean over 10 seeds, tuned configurations).
 Data: au_frames.csv, emo_frames.csv, clips.csv, tuned/{text,au_soft_emo}/*_test_pred.csv. Output: figures/v12/method_overview.*"""
+import csv
 import glob
+import math
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
-
-import numpy as np
-import pandas as pd
 
 P = Path(__file__).resolve().parents[1]
 F = P.parent / "results/outputs/full"
 OUT = P / "figures/v13"; OUT.mkdir(parents=True, exist_ok=True)
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+CHROME_CANDIDATES = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    shutil.which("google-chrome") or "",
+    shutil.which("chromium") or "",
+]
+CHROME = next((c for c in CHROME_CANDIDATES if c and os.path.exists(c)), CHROME_CANDIDATES[1])
 KEY = "aqgy5_0012/00008"
 ZH = "我一看到帅哥就星星眼，控制不住啊。"
 EN = ["“Whenever I see a handsome guy I go", "starry-eyed, I just can’t help it.”"]
@@ -24,11 +31,13 @@ MATH = "Cambria, 'Cambria Math', 'Times New Roman', serif"
 
 
 def hx(c):
-    c = c.lstrip("#"); return np.array([int(c[i:i + 2], 16) for i in (0, 2, 4)], float)
+    c = c.lstrip("#"); return [float(int(c[i:i + 2], 16)) for i in (0, 2, 4)]
 
 
 def mix(a, b, t):
-    v = hx(a) * (1 - t) + hx(b) * t; return "#%02x%02x%02x" % tuple(int(round(x)) for x in v)
+    va, vb = hx(a), hx(b)
+    v = [va[i] * (1 - t) + vb[i] * t for i in range(3)]
+    return "#%02x%02x%02x" % tuple(int(round(x)) for x in v)
 
 
 def shade(c, k):
@@ -39,24 +48,63 @@ def shade(c, k):
 AU = ["AU01", "AU02", "AU04", "AU05", "AU06", "AU07", "AU09", "AU10", "AU11", "AU12", "AU14", "AU15", "AU17", "AU20",
       "AU23", "AU24", "AU25", "AU26", "AU28", "AU43"]
 EMO = ["Neutral", "Happy", "Sad", "Surprise", "Fear", "Disgust", "Anger"]
-au = pd.read_csv(F / "au_frames.csv"); au = au[au.key == KEY].sort_values("frame")
-emo = pd.read_csv(F / "emo_frames.csv"); emo = emo[emo.key == KEY].sort_values("frame")
-clip = pd.read_csv(F / "clips.csv", dtype={"video_id": str, "clip_id": str}).set_index("key").loc[KEY]
-assert clip.text == ZH and len(au) == 8
-g = lambda c: au[c].to_numpy(float)
-groups = [au[AU].to_numpy(float), au.face.to_numpy(float)[:, None], emo[EMO].to_numpy(float),
-          np.stack([g("AU06") * g("AU12"), g("AU01") * g("AU04") * g("AU15"), g("AU04") * g("AU07"), g("AU09") * g("AU10"),
-                    g("AU01") * g("AU02") * g("AU05")], 1)]
-M = np.concatenate([gr / max(gr.max(), 1e-9) for gr in groups], 1)  # (8 frames, 33), display-scaled per group
-assert M.shape == (8, 33)
-preds = lambda m: np.array([pd.read_csv(f).set_index("key").pred[KEY] for f in sorted(glob.glob(str(F / f"tuned/{m}/*_seed*_test_pred.csv")))])
+with open(F / "au_frames.csv", newline="", encoding="utf-8") as fh:
+    au_rows = sorted([r for r in csv.DictReader(fh) if r["key"] == KEY], key=lambda r: int(r["frame"]))
+with open(F / "emo_frames.csv", newline="", encoding="utf-8") as fh:
+    emo_rows = sorted([r for r in csv.DictReader(fh) if r["key"] == KEY], key=lambda r: int(r["frame"]))
+with open(F / "clips.csv", newline="", encoding="utf-8") as fh:
+    clip = next(r for r in csv.DictReader(fh) if r["key"] == KEY)
+assert clip["text"] == ZH and len(au_rows) == 8
+
+g = lambda c: [float(r[c]) for r in au_rows]
+ge = lambda c: [float(r[c]) for r in emo_rows]
+mean = lambda xs: sum(xs) / len(xs)
+
+au_mat = [[float(r[c]) for c in AU] for r in au_rows]
+face_mat = [[float(r["face"])] for r in au_rows]
+emo_mat = [[float(r[c]) for c in EMO] for r in emo_rows]
+emfacs_mat = [
+    [
+        float(r["AU06"]) * float(r["AU12"]),
+        float(r["AU01"]) * float(r["AU04"]) * float(r["AU15"]),
+        float(r["AU04"]) * float(r["AU07"]),
+        float(r["AU09"]) * float(r["AU10"]),
+        float(r["AU01"]) * float(r["AU02"]) * float(r["AU05"]),
+    ]
+    for r in au_rows
+]
+
+
+def norm_group(mat):
+    mx = max(max(row) for row in mat)
+    d = max(mx, 1e-9)
+    return [[v / d for v in row] for row in mat]
+
+
+g_norm = [norm_group(m) for m in (au_mat, face_mat, emo_mat, emfacs_mat)]
+M = [g_norm[0][i] + g_norm[1][i] + g_norm[2][i] + g_norm[3][i] for i in range(8)]
+assert len(M) == 8 and len(M[0]) == 33
+
+
+def preds(m):
+    files = sorted(f for f in glob.glob(str(F / f"tuned/{m}/*_seed*_test_pred.csv")) if not Path(f).name.startswith("._"))
+    vals = []
+    for f in files:
+        with open(f, newline="", encoding="utf-8") as fh:
+            for r in csv.DictReader(fh):
+                if r["key"] == KEY:
+                    vals.append(float(r["pred"]))
+                    break
+    return vals
+
+
 p_text, p_soft = preds("text"), preds("au_soft_emo")
-y, yT, yV = float(clip.label), float(clip.label_T), float(clip.label_V)
-print(f"text {p_text.mean():+.2f} ({int(((p_text > 0) == (y > 0)).sum())}/10)  soft {p_soft.mean():+.2f} ({int(((p_soft > 0) == (y > 0)).sum())}/10)")
+y, yT, yV = float(clip["label"]), float(clip["label_T"]), float(clip["label_V"])
+print(f"text {mean(p_text):+.2f} ({sum((v > 0) == (y > 0) for v in p_text)}/10)  soft {mean(p_soft):+.2f} ({sum((v > 0) == (y > 0) for v in p_soft)}/10)")
 num = lambda v, d=2: f"{v:+.{d}f}".replace("-", "−")
 
 # ------------------------------------------------------------------ isometric primitives (screen units: mm)
-C30, S30 = np.cos(np.pi / 6), 0.5
+C30, S30 = math.cos(math.pi / 6), 0.5
 svg = []
 
 
@@ -106,8 +154,8 @@ def elbow(pts, color=SLATE, sw=0.3, r=1.6, arrow=True):
     d = f"M{pts[0][0]:.2f},{pts[0][1]:.2f}"
     for i in range(1, len(pts) - 1):
         (x0, y0), (x1, y1), (x2, y2) = pts[i - 1], pts[i], pts[i + 1]
-        v1 = np.array([x1 - x0, y1 - y0]); v1 = v1 / (np.linalg.norm(v1) or 1)
-        v2 = np.array([x2 - x1, y2 - y1]); v2 = v2 / (np.linalg.norm(v2) or 1)
+        v1x, v1y = x1 - x0, y1 - y0; n1 = math.hypot(v1x, v1y) or 1.0; v1 = (v1x / n1, v1y / n1)
+        v2x, v2y = x2 - x1, y2 - y1; n2 = math.hypot(v2x, v2y) or 1.0; v2 = (v2x / n2, v2y / n2)
         a_ = (x1 - v1[0] * r, y1 - v1[1] * r); b_ = (x1 + v2[0] * r, y1 + v2[1] * r)
         d += f" L{a_[0]:.2f},{a_[1]:.2f} Q{x1:.2f},{y1:.2f} {b_[0]:.2f},{b_[1]:.2f}"
     d += f" L{pts[-1][0]:.2f},{pts[-1][1]:.2f}"
@@ -173,20 +221,21 @@ for fidx in range(8):
     for r in range(33):
         xa = cxs[r]
         poly([iso(xa, 0, zt_ - RH + 0.12, oc, sc), iso(xa + 0.78, 0, zt_ - RH + 0.12, oc, sc),
-              iso(xa + 0.78, 0, zt_ - 0.08, oc, sc), iso(xa, 0, zt_ - 0.08, oc, sc)], mix("#f1f1ee", TEAL, 0.04 + 0.96 * M[fidx, r] ** 0.85))
-for name, a, b in [("20 AU intensities", 0, 20), ("7 emotions", 21, 28), ("5 EMFACS", 28, 33)]:
+              iso(xa + 0.78, 0, zt_ - 0.08, oc, sc), iso(xa, 0, zt_ - 0.08, oc, sc)], mix("#f1f1ee", TEAL, 0.04 + 0.96 * M[fidx][r] ** 0.85))
+for name, a, b, dz_off in [("20 AU intensities", 0, 20, 0.0), ("δ", 20, 21, 0.0), ("7 emotions", 21, 28, 2.5), ("5 EMFACS", 28, 33, 0.0)]:
     xa, xb = cxs[a], cxs[b - 1] + 0.78
     p0, p1 = iso(xa, 0, -1.1, oc, sc), iso(xb, 0, -1.1, oc, sc)
     line(p0[0], p0[1], p1[0], p1[1])
-    pm = iso((xa + xb) / 2, 0, -1.1 - (2.4 if name.startswith("7") else 0.0), oc, sc)
+    pm = iso((xa + xb) / 2, 0, -1.1 - dz_off, oc, sc)
+    lab_html = (sub("δ", "f", bold=False, color=SLATE) if name == "δ" else name)
     svg.append(f'<text x="{pm[0] - 0.4:.2f}" y="{pm[1] + 2.9:.2f}" text-anchor="middle" transform="rotate(30 {pm[0] - 0.4:.2f} {pm[1] + 2.9:.2f})" '
-               f'style="font-family:Arial;font-size:5.2pt;fill:{SLATE};">{name}</text>')
+               f'style="font-family:Arial;font-size:5.2pt;fill:{SLATE};">{lab_html}</text>')
 text(36.0, 5.6, "Py-Feat measurements per frame,  " + sub("a", "f") + '<tspan font-family="Cambria"> ∈ ℝ</tspan>'
      '<tspan font-family="Cambria" baseline-shift="super" font-size="4.6pt">33</tspan>', 6.0, INK)
 # highlighted columns with flat, readable call-outs (clip means)
-for r, lab, val, yt in [(2, "AU04 brow lowerer", g("AU04").mean(), 8.2), (9, "AU12 lip-corner puller", g("AU12").mean(), 12.3),
-                        (22, "happy", emo.Happy.mean(), 19.6), (23, "sad", emo.Sad.mean(), 23.2),
-                        (30, "AU04 × AU07", (g("AU04") * g("AU07")).mean(), 27.0)]:
+for r, lab, val, yt in [(2, "AU04 brow lowerer", mean(g("AU04")), 8.2), (9, "AU12 lip-corner puller", mean(g("AU12")), 12.3),
+                        (22, "happy", mean(ge("Happy")), 19.6), (23, "sad", mean(ge("Sad")), 23.2),
+                        (30, "AU04 × AU07", mean([a_ * b_ for a_, b_ in zip(g("AU04"), g("AU07"))]), 27.0)]:
     xa = cxs[r]
     poly([iso(xa - 0.06, 0, -0.05, oc, sc), iso(xa + 0.84, 0, -0.05, oc, sc), iso(xa + 0.84, 0, 8 * RH + 0.05, oc, sc), iso(xa - 0.06, 0, 8 * RH + 0.05, oc, sc)],
          "none", INK, 0.22)
@@ -228,7 +277,7 @@ text((E_[0]["base"][0] + E_[-1]["base"][0]) / 2, ROW_Y + 9.6, "facial action tok
 cy = W_[0]["left"][1]
 svg.append(f'<rect x="3.0" y="{cy - 10.4:.2f}" width="43.0" height="22.6" rx="1.6" fill="{mix("#ffffff", SAND, 0.16)}" stroke="{mix("#ffffff", SAND, 0.75)}" stroke-width="0.18"/>')
 text(5.0, cy - 6.4, "TRANSCRIPT", 5.4, SAND_D, weight=700, extra='letter-spacing="0.35"')
-text(5.0, cy - 1.8, ZH, 6.0, INK, family="'Microsoft YaHei'")
+text(5.0, cy - 1.8, ZH, 6.0, INK, family="'PingFang SC', 'Microsoft YaHei', sans-serif")
 for i, t in enumerate(EN):
     text(5.0, cy + 2.4 + 3.1 * i, t, 5.3, SLATE, italic=True)
 text(5.0, cy + 9.8, 'the words sound <tspan font-weight="700" fill="' + SAND_D + '">positive</tspan>', 5.6, SLATE)
@@ -244,10 +293,13 @@ line(ex0, by, ex1, by, TEAL, 0.32)
 for c in E_:
     path(f"M{c['top'][0]:.2f},{by:.2f} L{c['top'][0]:.2f},{c['top'][1] - 1.3:.2f}", TEAL, 0.32)
 text((r4[0] + emx) / 2 + 0.6, r4[1] - 1.5, "one token per frame", 5.6, TEAL, "middle", italic=True)
-svg.append('<g transform="translate(%.2f 0)">' % (-(emx + 2.0) + r4[0] + 4.0))
-text(emx + 2.0, r4[1] + 4.8, sub("e", "f", color=TEAL) + '<tspan font-family="Cambria"> = LN(</tspan>' + sub("W", "a", color=TEAL)
+svg.append('<g transform="translate(%.2f 0)">' % (-(emx + 2.0) + r4[0] + 1.5))
+text(emx + 2.0, r4[1] + 4.8, sub("e", "f", color=TEAL) + '<tspan font-family="Cambria"> = </tspan>'
+     '<tspan font-family="Cambria" font-style="italic" fill="' + TEAL + '">s</tspan>'
+     '<tspan font-family="Cambria">(LN(</tspan>' + sub("W", "a", color=TEAL)
      + sub("a", "f", color=TEAL) + '<tspan font-family="Cambria"> + </tspan>' + sub("b", "a", color=TEAL)
-     + '<tspan font-family="Cambria">) + </tspan>' + sub("q", "f", color=TEAL), 6.2, TEAL)
+     + '<tspan font-family="Cambria">) + </tspan>' + sub("q", "f", color=TEAL)
+     + '<tspan font-family="Cambria">)</tspan>', 6.0, TEAL)
 svg.append("</g>")
 
 # ================================================================== ENCODER: light plate stack
@@ -345,7 +397,8 @@ xs = last[0] + 1.0; xb = xs + 4.2
 path(f"M{xs:.2f},{y_in:.2f} L{lv[0] - 0.8:.2f},{y_in:.2f}", SLATE, 0.3)
 ll = iso(0, PL, 4.5, ol, sl)
 elbow([(xb, y_in), (xb, ll[1]), (ll[0] - 0.8, ll[1])], SLATE, 0.3)
-verb(xb - 1.0, (y_in + ll[1]) / 2 + 2.0, "or", anchor="end")
+verb(xb - 1.0, (y_in + ll[1]) / 2 + 0.8, "or", anchor="end")
+text(xb - 1.0, (y_in + ll[1]) / 2 + 3.4, "(in prompt)", 4.6, SLATE, "end", italic=True)
 # prompt used by the LLM, written under the LLM
 pr = ('<tspan fill="' + SLATE + '">prompt:</tspan> “Utterance: ' + sub("w", "1", bold=False) + '…' + sub("w", "n", bold=False)
       + ' Face: ' + sub("e", "1", color=TEAL) + '…' + sub("e", "8", color=TEAL) + ' Sentiment:”')
