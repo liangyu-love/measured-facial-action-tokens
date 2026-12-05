@@ -58,6 +58,7 @@ directories are selected with `MSA_DATA` (e.g. `outputs/full` for CH-SIMS v2, `o
 | LLM backbone: summary tables, paired tests and the late-average baseline (weight chosen on validation) | `llm_analysis.py`, `llm_adj_analysis.py` |
 | LLM backbone on CMU-MOSEI (English transfer): transcript only and + facial action tokens, 5 seeds, with paired tests | `llm_mosei.py --variant text / au`, `run_llm_mosei.sh`, `llm_mosei_analysis.py` |
 | Audit checks added in review: has-0 Acc-2 and exact-zero clips of the MOSEI LLM runs; label shares on strict text-visual opposite clips | `llm_mosei_neutral_check.py`, `strict_label_shares.py` |
+| Token-source ablation: the same facial action tokens built from the official CH-SIMS v2 OpenFace features (`Processed/unaligned.pkl`) instead of Py-Feat (Supplementary Table S3) | `build_of_frames.py`, `au_soft_of.py`, `run_au_soft_of.sh`, `of_ablation_analysis.py` |
 | Evidence maps and occlusion | `evi_bert.py`, `evi3.py`, `interp3.py` |
 | Significance, equivalence (TOST), McNemar and the full audit of reported numbers | `sig_tests.py`, `tune_sig.py`, `fastsig.py`, `audit.py` |
 | Computational cost | `bench_cost.py` |
